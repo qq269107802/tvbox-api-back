@@ -1,0 +1,38 @@
+name: 自动同步并部署
+on:
+  schedule:
+    - cron: '30 2 * * *'   # 北京时间每天 10:30（上游约 0-2 点更新数据）
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sync-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 同步上游仓库
+        id: sync
+        run: |
+          RES=$(curl -s -X POST \
+            -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/${{ github.repository }}/merge-upstream \
+            -d '{"merge_method":"merge"}')
+          TYPE=$(echo "$RES" | jq -r '.merge_type // "error"')
+          echo "上游返回: $(echo "$RES" | head -c 300)"
+          echo "merge_type=$TYPE" >> "$GITHUB_OUTPUT"
+
+      - name: 检出代码
+        if: steps.sync.outputs.merge_type != 'none'
+        uses: actions/checkout@v4
+
+      - name: 部署到 Cloudflare Pages
+        if: steps.sync.outputs.merge_type != 'none'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy . --project-name=tvbox-api-backup --branch=main --commit-dirty=true
+
+      - name: 无更新，跳过
+        if: steps.sync.outputs.merge_type == 'none'
+        run: echo "上游无更新，跳过部署"
